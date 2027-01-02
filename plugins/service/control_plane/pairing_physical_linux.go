@@ -25,7 +25,7 @@ func (c *pairingController) setPhysical(status, progress string) {
 	c.physicalStatus, c.physicalProgress = status, progress
 }
 func (c *pairingController) physicalManagesHeartbeat() bool {
-	return os.Geteuid() == 0 && c.cfg(cfgPhysicalRuntime) == "true" && !c.legacySyncOff()
+	return false // old physical sync removed; supervisePhysical is never started
 }
 
 // Physical setup is explicitly opt-in; the device proposes only public
@@ -39,9 +39,6 @@ func (c *pairingController) supervisePhysical() {
 	for {
 		if c.cfg(cfgPhysicalRuntime) != "true" {
 			c.setPhysical("", "")
-			next = time.Time{}
-		} else if c.legacySyncOff() {
-			c.setPhysical("Off", "Old physical/rebaseline sync switched off (legacy_sync_loop is not true); backup v2 is used instead.")
 			next = time.Time{}
 		} else if !c.physicalManagesHeartbeat() {
 			c.setPhysical("Unavailable", "Protected native root custody is required.")

@@ -186,7 +186,6 @@ func registerPairing(mux *http.ServeMux, cfg func(string) string) {
 	// There is no host lifecycle callback; the service process owns this
 	// goroutine and exits with it. Disabled unless an admin opts in.
 	go c.supervise()
-	go c.supervisePhysical()
 	go c.superviseBackupV2()
 	go c.superviseTwoWay()
 	go c.superviseWake()
@@ -222,105 +221,19 @@ func (c *pairingController) supervise() {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for range t.C {
-		sourcePin := strings.TrimSpace(c.cfg(cfgJoinSourcePin))
-		sourceAvailable := sourcePin != "" || ((c.cfg(cfgPairHeartbeat) == "true" || c.joinR2RuntimeEnabled()) && c.sourceJoinAvailable())
-		if c.cfg(cfgPairHeartbeat) != "true" && !c.physicalManagesHeartbeat() && !sourceAvailable && !c.joinBootstrapAvailable() && !c.joinR2RuntimeEnabled() && !c.mirrorRuntimeEnabled() {
+		// Only the proof-bound heartbeat remains (Gate liveness, wake hints,
+		// runtime observation). The old physical delta, mirror, source/bootstrap
+		// Join, R2 Join restore and rebaseline validation loops were removed:
+		// backup v2 and two-way sync replace them.
+		if c.cfg(cfgPairHeartbeat) != "true" && !c.backupV2Enabled() {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		c.mu.Lock()
 		s := c.inspect(ctx)
-		if c.cfg(cfgPairHeartbeat) == "true" || c.physicalManagesHeartbeat() {
-			c.heartbeatIfDue(ctx, s, time.Now())
-		}
-		if s.Enrolled && c.mirrorRuntimeEnabled() && !time.Now().Before(c.mirrorNext) {
-			var err error
-			mirrorCtx, mirrorCancel := context.WithTimeout(context.Background(), 45*time.Second)
-			c.mirrorStatus, err = c.mirrorServiceTick(mirrorCtx)
-			mirrorCancel()
-			if err != nil {
-				c.mirrorReason = err.Error() // fixed reason codes, e.g. mirror_delta_key_unavailable
-				c.mirrorFailures = min(c.mirrorFailures+1, 5)
-				c.mirrorNext = time.Now().Add(time.Minute * time.Duration(1<<c.mirrorFailures))
-			} else {
-				c.mirrorReason, c.mirrorFailures = "", 0
-				c.mirrorNext = time.Now().Add(time.Minute)
-			}
-		}
-		if s.Enrolled && sourceAvailable && !c.joinBootstrapAvailable() && !time.Now().Before(c.joinNext) {
-			var err error
-			joinCtx, joinCancel := context.WithTimeout(context.Background(), 30*time.Second)
-			c.joinStatus, err = c.sourceJoinTick(joinCtx, s, sourcePin)
-			joinCancel()
-			connected := c.socketWake.isConnected(socketWakeScope(s))
-			c.joinNext = time.Now().Add(wakeSourceDiscoveryDelay(c.joinStatus, err, connected))
-		}
-		if s.Enrolled && c.joinBootstrapAvailable() && !time.Now().Before(c.joinNext) {
-			var err error
-			joinCtx, joinCancel := context.WithTimeout(context.Background(), 30*time.Second)
-			c.joinStatus, err = c.joinBootstrapTick(joinCtx, s)
-			joinCancel()
-			c.joinNext = time.Now().Add(joinBootstrapRetryDelay(c.joinStatus, err))
-		}
-		runR2 := s.Enrolled && c.joinR2RuntimeEnabled() && !time.Now().Before(c.joinR2Next)
-		if !c.joinR2RuntimeEnabled() {
-			c.joinR2Status = ""
-		}
-		if runR2 {
-			c.joinR2Next = time.Now().Add(time.Minute)
-		}
+		c.heartbeatIfDue(ctx, s, time.Now())
 		c.mu.Unlock()
 		cancel()
-		if runR2 {
-			// Unlike metadata polling, reconstructing and integrity-checking a
-			// large SQLite snapshot can exceed 45 seconds. Keep a bounded budget
-			// below the five-minute heartbeat freshness window and permit expiry.
-			restoreCtx, restoreCancel := context.WithTimeout(context.Background(), 3*time.Minute)
-			done := make(chan struct{})
-			go func() {
-				ticker := time.NewTicker(2 * time.Second)
-				defer ticker.Stop()
-				for {
-					select {
-					case <-done:
-						return
-					case <-restoreCtx.Done():
-						return
-					case <-ticker.C:
-						if !c.joinR2RuntimeEnabled() {
-							restoreCancel()
-							return
-						}
-					}
-				}
-			}()
-			status, err := c.joinR2ServiceTick(restoreCtx, s)
-			close(done)
-			restoreCancel()
-			validator, validatorDone := c.rebaselineValidationFor(s)
-			c.mu.Lock()
-			c.joinR2Status = status
-			connected := c.socketWake.isConnected(socketWakeScope(s))
-			c.joinR2Next = time.Now().Add(wakeRestoreDiscoveryDelay(status, connected))
-			if err != nil {
-				delay := max(2*time.Minute, waitingControlPlaneDelay(status))
-				var limited *nodeclient.GateRateLimit
-				if errors.As(err, &limited) && limited.RetryAfter > delay {
-					delay = limited.RetryAfter
-				}
-				c.joinR2Next = time.Now().Add(delay)
-			}
-			if validator != nil && !validatorDone {
-				// An active validation (permit granted or expected) retries
-				// on its own short cadence, never the idle discovery delay.
-				c.joinR2Next = time.Now().Add(rebaselineValidatorDelay(status, err))
-			}
-			next := c.joinR2Next
-			c.mu.Unlock()
-			if validator != nil {
-				recordRebaselineValidator(s.State, validator.OperationID, status, err, next)
-			}
-		}
 	}
 }
 

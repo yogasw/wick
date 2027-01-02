@@ -45,14 +45,10 @@ func TestNativeRuntimeCodesAreInSharedList(t *testing.T) {
 	}
 }
 
-func TestNativeRuntimeReportsLegacySync(t *testing.T) {
-	cfg := map[string]string{}
+func TestNativeRuntimeReportsOldLoopsOff(t *testing.T) {
+	cfg := map[string]string{cfgPhysicalRuntime: "true", cfgJoinR2Runtime: "true", cfgMirrorRuntime: "true"}
 	c := newPairingController(func(k string) string { return cfg[k] }, nil)
-	if got := c.nativeRuntimeObservation().LegacySync; got != "off" {
-		t.Fatalf("empty legacy_sync_loop must report off, got %q", got)
-	}
-	cfg[cfgLegacySyncLoop] = "true"
-	if got := c.nativeRuntimeObservation().LegacySync; got != "on" {
-		t.Fatalf("legacy_sync_loop=true must report on, got %q", got)
+	if got := c.nativeRuntimeObservation(); got.PhysicalDelta != "off" || got.R2Restore != "off" || got.LogicalSync != "off" {
+		t.Fatalf("old loops are removed and must report off: %+v", got)
 	}
 }

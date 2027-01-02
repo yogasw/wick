@@ -16,7 +16,6 @@ const cfgSQLitePath = "sqlite_path"
 const (
 	cfgBackupV2        = "backup_v2_runtime"
 	cfgBackupV2Exclude = "backup_v2_exclude"
-	cfgLegacySyncLoop  = "legacy_sync_loop"
 	cfgTwoWaySync      = "two_way_sync"
 	cfgTwoWayModes     = "two_way_sync_tables"
 	cfgTwoWayWifiOnly  = "two_way_wifi_only"
@@ -58,7 +57,6 @@ func Module() service.Module {
 			{Key: cfgTwoWayWifiOnly, Type: "checkbox", Value: "false", Description: "Two-way sync: pause uploads and downloads while the host reports a metered network (best effort)."},
 			{Key: cfgTwoWayMetered, Type: "checkbox", Value: "false", Description: "Set by the host when the current network is metered (mobile data). WICK_NETWORK_METERED=1 works too."},
 			{Key: cfgTwoWayDailyCap, Value: "20971520", Description: "Two-way sync daily data cap in bytes (upload + download, UTC day). Reaching it pauses sync with reason changes_v2_paused_daily_byte_cap. 0 = unlimited."},
-			{Key: cfgLegacySyncLoop, Type: "checkbox", Value: "false", Description: "Old physical/rebaseline sync loop, replaced by backup v2. Off by default (empty = off); check (true) to turn it back on. Nothing is deleted."},
 			{Key: cfgPairHeartbeat, Type: "checkbox", Value: "false", Description: "Send a proof-bound heartbeat after enrollment: ten minutes when idle with a healthy Gate wake connection, otherwise three minutes. Active work retains its shorter cadence. Disable other heartbeat supervisors first."},
 		},
 		AutoOff: service.AutoOff{Reason: "Keeps explicitly enabled device heartbeat, approved join setup and reviewed physical SQLite sync running."},
@@ -102,7 +100,3 @@ func isAdmin(r *http.Request) bool {
 
 // backupV2On: empty (no explicit value) = on; only "false" turns it off.
 func backupV2On(v string) bool { return strings.TrimSpace(v) != "false" }
-
-// legacySyncOffValue: empty (no explicit value) = off; only "true" keeps the
-// old physical/rebaseline loop running.
-func legacySyncOffValue(v string) bool { return strings.TrimSpace(v) != "true" }

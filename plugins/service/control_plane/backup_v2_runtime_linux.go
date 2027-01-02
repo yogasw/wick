@@ -300,9 +300,8 @@ func backupV2Restore(ctx context.Context, gate backupV2Gate, client *http.Client
 	return got, nil
 }
 
-// Defaults when no explicit value is stored: backup v2 on, legacy loop off.
+// Backup v2 is on unless explicitly set to "false".
 func (c *pairingController) backupV2Enabled() bool { return backupV2On(c.cfg(cfgBackupV2)) }
-func (c *pairingController) legacySyncOff() bool   { return legacySyncOffValue(c.cfg(cfgLegacySyncLoop)) }
 
 const backupV2NotEnrolledGrace = 5 * time.Minute
 

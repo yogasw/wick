@@ -103,5 +103,6 @@ func (c *pairingController) mirrorRuntimeEnabled() bool {
 
 func (c *pairingController) superviseBackupV2() {}
 
-func (c *pairingController) superviseTwoWay()    {}
-func (c *pairingController) signalBackupV2Wake() {}
+func (c *pairingController) superviseTwoWay()      {}
+func (c *pairingController) signalBackupV2Wake()   {}
+func (c *pairingController) backupV2Enabled() bool { return false }

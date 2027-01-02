@@ -91,15 +91,10 @@ func TestManifest(t *testing.T) {
 	}
 }
 
-func TestBackupV2AndLegacyDefaults(t *testing.T) {
+func TestBackupV2DefaultOn(t *testing.T) {
 	for v, want := range map[string]bool{"": true, "true": true, " false ": false, "false": false} {
 		if got := backupV2On(v); got != want {
 			t.Fatalf("backupV2On(%q)=%v want %v", v, got, want)
-		}
-	}
-	for v, want := range map[string]bool{"": true, "false": true, "true": false, " true": false} {
-		if got := legacySyncOffValue(v); got != want {
-			t.Fatalf("legacySyncOffValue(%q)=%v want %v", v, got, want)
 		}
 	}
 	for _, c := range Module().Configs {
@@ -108,10 +103,8 @@ func TestBackupV2AndLegacyDefaults(t *testing.T) {
 			if c.Value != "true" {
 				t.Fatalf("backup_v2_runtime default %q", c.Value)
 			}
-		case cfgLegacySyncLoop:
-			if c.Value != "false" {
-				t.Fatalf("legacy_sync_loop default %q", c.Value)
-			}
+		case "legacy_sync_loop":
+			t.Fatal("legacy_sync_loop was removed")
 		}
 	}
 }

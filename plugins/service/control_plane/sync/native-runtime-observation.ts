@@ -12,22 +12,17 @@ export const physicalRuntimeStates = codes(physicalRuntimeLabels);
 export const restoreRuntimeStates = codes(restoreRuntimeLabels);
 // Logical sync was removed: nodes send 'off'; legacy codes stay accepted so an older node's heartbeat is not rejected during rollout.
 export const logicalRuntimeStates = codes(runtimeStatus.logicalSync);
-// legacySync: optional "on"|"off" switch of the old physical/rebaseline loop.
-// Tolerant: a missing or unknown value is dropped, never a rejection.
-export const legacySyncStates = ['on', 'off'] as const;
-export type NativeRuntimeObservation = {physicalDelta: typeof physicalRuntimeStates[number]; r2Restore: typeof restoreRuntimeStates[number]; logicalSync: typeof logicalRuntimeStates[number]; legacySync?: typeof legacySyncStates[number]};
+export type NativeRuntimeObservation = {physicalDelta: typeof physicalRuntimeStates[number]; r2Restore: typeof restoreRuntimeStates[number]; logicalSync: typeof logicalRuntimeStates[number]};
 export type NativeRuntimeState = NativeRuntimeObservation & {observedAt: number};
 
 export function parseNativeRuntime(raw: unknown): NativeRuntimeObservation | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const v = raw as Record<string, unknown>;
-  const keys = Object.keys(v).filter(k => k !== 'legacySync');
-  if (keys.length !== 3 || !Object.hasOwn(v,'physicalDelta') || !Object.hasOwn(v,'r2Restore') || !Object.hasOwn(v,'logicalSync') ||
+  if (Object.keys(v).length !== 3 || !Object.hasOwn(v,'physicalDelta') || !Object.hasOwn(v,'r2Restore') || !Object.hasOwn(v,'logicalSync') ||
       !physicalRuntimeStates.includes(v.physicalDelta as NativeRuntimeObservation['physicalDelta']) ||
       !restoreRuntimeStates.includes(v.r2Restore as NativeRuntimeObservation['r2Restore']) ||
       !logicalRuntimeStates.includes(v.logicalSync as NativeRuntimeObservation['logicalSync'])) return null;
-  const legacy = legacySyncStates.includes(v.legacySync as 'on') ? {legacySync: v.legacySync as 'on'|'off'} : {};
-  return {physicalDelta:v.physicalDelta, r2Restore:v.r2Restore, logicalSync:v.logicalSync, ...legacy} as NativeRuntimeObservation;
+  return {physicalDelta:v.physicalDelta, r2Restore:v.r2Restore, logicalSync:v.logicalSync} as NativeRuntimeObservation;
 }
 export function parseNativeRuntimeState(raw: unknown): NativeRuntimeState | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;

@@ -6,14 +6,11 @@
   import BackupOwnerSetup from './BackupOwnerSetup.svelte';
   import BackupProgress from './BackupProgress.svelte';
   import BackupV2Card from './BackupV2Card.svelte';
-  import { backupV2RequestLine, formatBytes, legacySyncCollapsed, type BackupV2StatusView } from './backup-v2-view.ts';
+  import { backupV2RequestLine, formatBytes, type BackupV2StatusView } from './backup-v2-view.ts';
   import LogicalMappingSetup from './LogicalMappingSetup.svelte';
   import WorkspaceKMSSetup from './WorkspaceKMSSetup.svelte';
-  import RebaselineStatus from './RebaselineStatus.svelte';
-  import DeltaProgress from './DeltaProgress.svelte';
   import StatusDetail from './StatusDetail.svelte';
   import {rebaselineBlockedLabel,rebaselineObservedLabel,rebaselineRef,rebaselineRefKey} from './rebaseline-status.ts';
-  import PhysicalDeltaSetup from './PhysicalDeltaSetup.svelte';
   import WorkspaceRecoveryDeposit from './WorkspaceRecoveryDeposit.svelte';
   import {
     loadOwnerOverview, loadOwnerAudit, readOwnerKMSRegistration, readOwnerWorkspaceRecoveryDeposit, readOwnerPhysicalSetup, revokeOwnerNode, readOwnerRevocation, requestOwnerDeltaSync, requestOwnerMatchRecheck, syncRequestable,
@@ -1135,14 +1132,7 @@
             {@const needsJoinApproval = pendingApprovals.includes('join')}
             {@const bv2 = backupV2For(node.id)}
             {@const line = backupV2RequestLine(backupV2, node.id, localTime)}
-            {@const legacyOff = legacySyncCollapsed(node.nativeRuntime, bv2)}
-            {@const needsRuntimeSetup = runtimeSetupFor(node) && !legacyOff}
-            {@const needsJoinRetry = joinRetryFor(node)}
             {@const adminLink = node.wickAdminOrigin ? node.wickAdminOrigin+'/manager/services/control_plane' : null}
-            {@const recipientLinks=(node.logicalJoins??[]).filter(j=>j.role==='source' && j.match!=='match').flatMap(j=>{
-              const target=joinRecipientTarget(node.id,j.peerId,nodes);
-              return target?[{id:j.peerId,target,label:nodes.find(n=>n.id===j.peerId)?.label??'Recipient'}]:[];
-            })}
             <article class="card device-row" aria-label={'Device ' + node.label}>
               <header class="device-main">
                 <div class="device-identity">
@@ -1175,19 +1165,13 @@
                   </button>
                 </div>
               </header>
-              {#if pendingApprovals.length||needsRuntimeSetup}
+              {#if pendingApprovals.length}
                 <div class="device-approval-badge">
                   <i class="approval-dot" aria-hidden="true"></i><strong>Action required</strong>
-                  <small>{[...pendingApprovals.map(kind=>approvalLabels[kind]),...(needsRuntimeSetup?['Enable DB delta on Wick']:[])].join(' · ')}</small>
+                  <small>{pendingApprovals.map(kind=>approvalLabels[kind]).join(' · ')}</small>
                 </div>
-              {:else if !needsJoinRetry&&approvalCheckUnknown(node)}
+              {:else if approvalCheckUnknown(node)}
                 <small class="device-approval-unknown">Approval status not fully checked</small>
-              {/if}
-              {#if needsJoinRetry}
-                <small class="device-approval-unknown">Join status unavailable. Retry status only refreshes evidence; it does not approve or restart recovery.</small>
-              {/if}
-              {#if needsRuntimeSetup}
-                <p class="device-next-step">Enable <strong>Physical delta runtime</strong> on {node.label} before approving its exact backup scope in Gate. {#if !adminLink}Open Wick Manager → Control Plane.{/if}</p>
               {/if}
               <dl class="device-metrics">
                 <div class="device-backup-v2"><dt>Backup v2</dt><dd>{#if bv2}<strong>{bv2.verified ? '✓ Verified' : 'Not verified'}</strong> · {formatBytes(bv2.size)}<small>{localTime(bv2.verifiedAt)}</small>{:else}No verified backup yet{/if}
@@ -1201,77 +1185,8 @@
                   {#if node.lastSeen === null}<dd>Never</dd>
                   {:else}<dd><time datetime={new Date(node.lastSeen).toISOString()} title={localTime(node.lastSeen)}>{node.lastSeen > now + 60_000 ? 'Clock differs' : relativeTime(node.lastSeen, now)}</time><small>{localTime(node.lastSeen)}</small></dd>{/if}
                 </div>
-                {#if legacyOff}
-                  <div class="legacy-sync-off"><dt>Legacy sync</dt><dd>off (replaced by Backup v2)
-                    <details><summary>Old status</summary><pre>{JSON.stringify({nativeRuntime:node.nativeRuntime??null,physicalSetup:physicalSummaries[node.id]??null,
-                      rebaseline:node.rebaseline??null,rebaselineBlockedStage:node.rebaselineBlockedStage??null,rebaselineAuto:node.rebaselineAuto??null,
-                      logicalJoins:node.logicalJoins??[]},null,2)}</pre></details></dd></div>
-                {:else if infrastructure?.physicalOwnerSetup || !infrastructure?.syncRequests}
-                  <div><dt>DB delta</dt><dd>{deviceDeltaStageLabel(devicePhysicalDeltaLabel(node,infrastructure?.physicalOwnerSetup,physicalSummaries[node.id],now,online),node,rebaselineFresh()&&!!rebaselinePeer(node,nodes),now)}
-                    <StatusDetail stage={node.nativeRuntime?.physicalDelta??'not-reported'} reason={physicalSummaries[node.id]?.status??null}
-                      updatedAt={node.nativeRuntime?.observedAt??physicalSummaries[node.id]?.checkedAt??null}
-                      raw={{nativeRuntime:node.nativeRuntime??null,physicalSetup:physicalSummaries[node.id]??null,rebaselineStatus:node.rebaseline?.status??null}}/></dd></div>
-                {:else}
-                  <div><dt>Sync now</dt><dd>{deviceSyncLabel(node)}</dd></div>
-                {/if}
-                {#if !legacyOff}
-                <div><dt>Data match</dt><dd>{deviceMatchLabel(node)}{#if deviceMatchLabel(node)==='Not verified'}<small>{deviceMatchBlocker(node) ?? 'Waiting for verified evidence'}</small>{/if}
-                  <StatusDetail stage={(node.logicalJoins??[]).map(j=>j.match).join(',')||'no-join'}
-                    reason={(node.logicalJoins??[]).find(j=>j.matchRecheck)?.matchRecheck?.status??null} {updatedAt}
-                    raw={(node.logicalJoins??[]).map(j=>({peerId:j.peerId,match:j.match,dataMatch:j.dataMatch??null,matchRecheck:j.matchRecheck??null}))}/></dd></div>
-                {/if}
-                {#if expandedDevice===node.id&&node.joinSuccessor&&pendingApprovals.includes('successor')}
-                <section class="callout" id={'successor:'+node.id} tabindex="-1" aria-label="Current backup restore review">
-                  <strong>Current backup restore</strong><p>The previous authorization expired. Keep this existing paired device and recovery key.</p>
-                  <p>{nodes.find(n=>n.id===node.joinSuccessor?.sourceNode)?.label??'Source'} → {node.label} · key epoch {node.joinSuccessor.keyEpoch} · policy epoch {node.joinSuccessor.policyEpoch}</p>
-                  <small>Manifest <code title={node.joinSuccessor.manifestDigest}>{node.joinSuccessor.manifestDigest.slice(0,16)}…</code> · receipt <code title={node.joinSuccessor.receiptDigest}>{node.joinSuccessor.receiptDigest.slice(0,16)}…</code></small>
-                  <p>One passkey approves the exact current encrypted backup restore and new recovery proof. No new pairing or automatic live install.</p>
-                  <button type="button" class="primary" disabled={resumePending!==null} onclick={()=>void submitSuccessor(node)}>{resumePending===node.id?'Waiting for passkey…':'Approve current backup restore'}</button>
-                </section>
-              {/if}
-              {#if node.logicalJoins?.length && !legacyOff}<div><dt>Join</dt><dd>{deviceJoinLabel(node)}{#if deviceJoinEvidenceObservation(node) ?? deviceRestoreObservation(node,now,online)}<small>{deviceJoinEvidenceObservation(node) ?? deviceRestoreObservation(node,now,online)}</small>{/if}
-                <StatusDetail stage={node.logicalJoins.map(j=>j.r2Restore??j.state).join(',')}
-                  reason={node.logicalJoins.find(j=>j.stateReason||j.r2RestoreReason)?.stateReason??node.logicalJoins.find(j=>j.r2RestoreReason)?.r2RestoreReason??null}
-                  {updatedAt} raw={node.logicalJoins.map(j=>({peerId:j.peerId,role:j.role,state:j.state,stateReason:j.stateReason??null,
-                    r2Restore:j.r2Restore??null,r2RestoreReason:j.r2RestoreReason??null,r2RestoreRowObservation:j.r2RestoreRowObservation??null,
-                    mapping:j.mapping,resumeAvailable:j.resumeAvailable,runtimeRestore:node.nativeRuntime?.r2Restore??null}))}/></dd></div>{/if}
-                {#if legacyOff}
-                {:else if infrastructure?.rebaselineOwnerSetup && node.rebaseline}
-                  <div><dt>{node.rebaseline.role==='source'?'Rebaseline':'Detached validation'}</dt><dd>{rebaselineFresh()&&rebaselinePeer(node,nodes)?rebaselineObservedLabel(node.rebaseline,now):'Status unavailable · refresh'}
-                    <StatusDetail stage={node.rebaseline.status} reason={node.rebaselineAuto?.reason??null}
-                      updatedAt={(node.rebaseline.progress?.checkedAt??node.rebaseline.committed?.activatedAt??node.rebaseline.committed?.validatedAt??node.rebaseline.issuedAt)*1000}
-                      raw={{rebaseline:node.rebaseline,rebaselineAuto:node.rebaselineAuto??null}}/></dd></div>
-                {:else if node.rebaselineBlockedStage}
-                  <div><dt>Rebaseline</dt><dd>{rebaselineFresh()?'Blocked':'Status unavailable · refresh'}
-                    {#if rebaselineFresh()}
-                      <small>{rebaselineBlockedLabel(node.rebaselineBlockedStage)}</small>
-                      {#if node.rebaselineLastSourceStage}
-                        <small>Last authenticated source check: {rebaselineBlockedLabel(node.rebaselineLastSourceStage)}</small>
-                      {/if}
-                    {/if}
-                    <StatusDetail stage="blocked" reason={node.rebaselineAuto?.reason??node.rebaselineBlockedStage} {updatedAt}
-                      raw={{rebaselineBlockedStage:node.rebaselineBlockedStage,rebaselineLastSourceStage:node.rebaselineLastSourceStage??null,rebaselineAuto:node.rebaselineAuto??null}}/></dd></div>
-                {/if}
                 <div><dt>RKMS</dt><dd>{health === 'revoked' ? 'Revoked' : infrastructure?.kmsRegistration ? kmsLabel : 'Unavailable'}</dd></div>
               </dl>
-              {#if infrastructure?.rebaselineOwnerSetup && node.rebaseline?.role==='source' && !legacyOff}
-                <DeltaProgress {node} current={rebaselineFresh()&&!!rebaselinePeer(node,nodes)} {now}/>
-              {/if}
-              {#if node.rebaselineContinuation&&rebaselineFresh()}
-                {@const c=node.rebaselineContinuation}
-                <section class="callout">
-                  <strong>Final rebaseline continuation</strong>
-                  <p>The automatic retry limit has been reached. The existing backup, pairing and keys remain unchanged.</p>
-                  {#if c.status==='authorization-required'}
-                    <p>One passkey authorizes only one exact expired unsigned attempt to be retired, subject to fresh source proof. A later separate owner approval is still required before capture.</p>
-                    <button type="button" disabled={!canWrite||rebaselinePending!==null} onclick={()=>void submitContinuation(node)}>Authorize one final continuation</button>
-                  {:else}
-                    <p>{c.expiresAt*1000>now?'Operator action required: configure the exact protected source grant before expiry.':'Continuation authorization expired. No further automatic retry is authorized.'}</p>
-                    <pre>{JSON.stringify({retryContinuationApproval:{operationId:c.ref.operationId,preparationSHA256:c.preparationSHA256,continuationGrantSHA256:c.continuationGrantSHA256,continuationGrantExpiresAt:c.expiresAt,targetSchemaSHA256:c.targetSchemaSHA256}},null,2)}</pre>
-                  {/if}
-                  {#if rebaselineNotices['continuation:'+c.ref.operationId]}<small>{rebaselineNotices['continuation:'+c.ref.operationId]}</small>{/if}
-                </section>
-              {/if}
               <div id={'info:' + node.id} class="device-raw" hidden={expandedInfo !== node.id}>
                 <dl class="facts">
                   <div><dt>Device ID</dt><dd><code>{node.id}</code></dd></div>
@@ -1287,12 +1202,6 @@
                   {#if adminLink}
                     <a class="gate-button" href={adminLink} target="_blank" rel="noopener noreferrer" aria-label={'Open Wick Control Plane for '+node.label}>Open Wick</a>
                   {/if}
-                  {#if needsJoinRetry}
-                    <button type="button" onclick={manualRefresh} disabled={quietRefreshing||manualCooldown}>Retry status</button>
-                  {/if}
-                  {#each recipientLinks as peer (peer.id)}
-                    <button type="button" onclick={()=>void openRecipient(peer.id,peer.target)}>Go to recipient: {peer.label}</button>
-                  {/each}
                   <button type="button" class:device-approval-action={needsJoinApproval} aria-label={'Manage device ' + node.label}
                     aria-expanded={expandedDevice === node.id} aria-controls={'device:' + node.id}
                     onclick={() => toggleDevice(node.id)}>
@@ -1303,12 +1212,6 @@
                   {/if}
                   {#if pendingApprovals.includes('recovery')}
                     <button type="button" class="device-approval-action" onclick={()=>void openRecipient(node.id,'recovery:'+node.id)} aria-label={'Review R2 recovery for '+node.label}><i class="approval-dot" aria-hidden="true"></i>Review R2</button>
-                  {/if}
-                  {#if pendingApprovals.includes('rebaseline')}
-                    <button type="button" class="device-approval-action" onclick={()=>void openRecipient(node.id,'rebaseline:'+node.id)} aria-label={'Review rebaseline for '+node.label}><i class="approval-dot" aria-hidden="true"></i>Review rebaseline</button>
-                  {/if}
-                  {#if pendingApprovals.includes('physical')}
-                    <button type="button" class="device-approval-action" onclick={()=>void openRecipient(node.id,'physical:'+node.id)} aria-label={'Review incremental backup for '+node.label}><i class="approval-dot" aria-hidden="true"></i>Review DB delta</button>
                   {/if}
                   {#if infrastructure?.kmsRegistration}
                     <button type="button" class:device-approval-action={pendingApprovals.includes('rkms')} aria-label={(expandedKmsNode === node.id ? 'Hide' : 'Manage') + ' RKMS approvals for ' + node.label}
@@ -1335,140 +1238,6 @@
                 {#key infrastructure.workspaceId}
                   <WorkspaceRecoveryDeposit {node} workspace={infrastructure.workspaceId} {canWrite} onStatus={status=>storeRecoverySummary(node.id,status)}/>
                 {/key}
-              {/if}
-              {#if expandedDevice === node.id && health !== 'revoked' && infrastructure?.physicalOwnerSetup && canWrite}
-                {#key node.id}
-                  <PhysicalDeltaSetup {node} workspace={infrastructure.workspaceId} onStatus={status=>storePhysicalSummary(node.id,status)}/>
-                {/key}
-              {/if}
-              {#if expandedDevice === node.id && health !== 'revoked' && infrastructure?.rebaselineOwnerSetup && node.rebaseline}
-                <RebaselineStatus status={node.rebaseline} sourceLabel={nodes.find(n=>n.id===node.rebaseline?.sourceNode)?.label??'Source device'}
-                  validatorLabel={nodes.find(n=>n.id===node.rebaseline?.validatorNode)?.label??'Validator device'}
-                  fresh={rebaselineFresh()} peerVerified={!!rebaselinePeer(node,nodes)} {now}
-                  canApprove={approvalsFor(node).includes('rebaseline')||rebaselinePending===rebaselineRefKey(node.rebaseline)}
-                  pending={rebaselinePending===rebaselineRefKey(node.rebaseline)}
-                  notice={node.rebaseline.status==='awaiting-owner'?(rebaselineAttempt(node)?.notice??rebaselineNotices[rebaselineRefKey(node.rebaseline)]??''):''}
-                  onApprove={()=>void submitRebaseline(node)} onRefresh={manualRefresh}/>
-              {/if}
-              {#if node.logicalJoins?.length}
-                {#each node.logicalJoins as join (join.peerId)}
-                  {@const action=node.joinSuccessor&&join.role==='recipient'?'wait':joinNextAction(join,infrastructure?.r2JoinRestore===true,infrastructure?.logicalMatchEnabled===true)}
-                  {@const peerLabel=nodes.find(n=>n.id===join.peerId)?.label ?? 'Peer device'}
-                  {@const recipientTarget=join.role==='source'?joinRecipientTarget(node.id,join.peerId,nodes):null}
-                  <div class="callout" id={'join:'+node.id+':'+join.peerId} tabindex="-1">
-                    <strong>Join: {join.role==='recipient'?peerLabel+' → '+node.label:node.label+' → '+peerLabel}</strong>
-                    <p>{join.role==='source'?'Source · data remains here':'Recipient · reads verified backup from private R2'}</p>
-                    {#if join.role==='source'}
-                      <p>Continue on the recipient's Join card for the next required approval or check.</p>
-                      {#if recipientTarget && !recipientLinks.some(peer=>peer.id===join.peerId)}
-                        <button type="button" onclick={() => void openRecipient(join.peerId, recipientTarget)}>Go to recipient: {peerLabel}</button>
-                      {:else if !recipientTarget}<small>Recipient Join card not available. Refresh the device list.</small>{/if}
-                    {/if}
-                    <p><span class="pill" class:warning={['resume-required','expired','status-unavailable'].includes(join.state)}>{joinStatusText[join.state] ?? 'Status unavailable'}</span>{#if join.state==='status-unavailable'&&join.stateReason}<small> {joinStateReasonText[join.stateReason] ?? join.stateReason}</small>{/if}</p>
-                    {#if join.recoveryIdentity}
-                      <p><strong>Backup recovery keys</strong> · epoch {join.recoveryIdentity.keyEpoch}</p>
-                      {#if join.recoveryIdentity.workspaceRecoveryFingerprint}<p><strong>Workspace KMS ID:</strong> <code>sha256:{join.recoveryIdentity.workspaceRecoveryFingerprint.slice(0,12)}…{join.recoveryIdentity.workspaceRecoveryFingerprint.slice(-8)}</code></p><small>Encrypted workspace recovery envelope verified in R2. Remote unlock is not yet verified.</small>{/if}
-                      <dl class="facts" aria-label="Approved backup recovery key identities">
-                        <div><dt>Source</dt><dd><code>{join.recoveryIdentity.sourceRecoveryFingerprint.slice(0,12)}…{join.recoveryIdentity.sourceRecoveryFingerprint.slice(-8)}</code></dd></div>
-                        <div><dt>Recipient</dt><dd><code>{join.recoveryIdentity.recipientRecoveryFingerprint.slice(0,12)}…{join.recoveryIdentity.recipientRecoveryFingerprint.slice(-8)}</code></dd></div>
-                      </dl>
-                      <details class="node-identifiers"><summary>Full SHA-256 recovery fingerprints</summary>
-                        <dl><dt>Source recovery key</dt><dd><code>{join.recoveryIdentity.sourceRecoveryFingerprint}</code></dd>
-                          <dt>Recipient recovery key</dt><dd><code>{join.recoveryIdentity.recipientRecoveryFingerprint}</code></dd>{#if join.recoveryIdentity.workspaceRecoveryFingerprint}<dt>Workspace KMS SHA-256</dt><dd><code>{join.recoveryIdentity.workspaceRecoveryFingerprint}</code></dd>{/if}</dl>
-                      </details>
-                      <small>Device-specific backup recovery · Workspace RKMS use is not established by this restore.</small>
-                    {/if}
-                    {#if join.mapping}
-                      <p>Mapping: Source {mappingStatusText[join.mapping.source]} · Recipient {mappingStatusText[join.mapping.recipient]}</p>
-                      {#if join.mapping.matchedRecords!==null}<p>Catalog discovery (not data match): {join.mapping.matchedRecords} common · {join.mapping.sourceRecords} source / {join.mapping.recipientRecords} recipient records</p>{/if}
-                    {:else}<p>Mapping: waiting for verified recovery</p>{/if}
-                    <p><strong>Data match:</strong> {join.match==='match'?'Match (approved scope)':join.match==='different'?'Different / conflict':join.match==='matching'?'Sync verification pending':'Not verified'}</p>
-                    {#if join.match==='different'}
-                      <p role="status">Verified evidence differs within the approved scope. Review the affected components on Wick; conflicting records are not automatically overwritten. Request fresh signed evidence after reviewing the differences.</p>
-                    {/if}
-                    {#if join.dataMatch}
-                      <small>Checked {localTime(join.dataMatch.checkedAt)}</small>
-                      <dl class="facts" aria-label="Verified component matches">
-                        {#each join.dataMatch.components as component (component.dataset)}
-                          <div><dt>{component.dataset}</dt><dd>{component.matched}/{component.expected} verified{#if component.pending}{' · '}{component.pending} pending{/if}{#if component.different}{' · '}{component.different} different{/if}{#if component.conflicts}{' · '}{component.conflicts} conflicts{/if}</dd></div>
-                        {/each}
-                      </dl>
-                    {/if}
-                    {#if action==='verify' || action==='retry-match' || action==='request-match'}
-                      {#if join.mapping?.source==='approved' && join.mapping.recipient==='approved'}
-                        <p role="status">Devices configured for match verification report current signed evidence after sync.</p>
-                        {#if action==='retry-match' && canWrite}
-                          <button type="button" onclick={()=>void recheckMatch(node,join)} disabled={matchPending!==null}>Retry match check</button>
-                        {:else if action==='request-match' && canWrite}
-                          <button type="button" onclick={()=>void recheckMatch(node,join)} disabled={matchPending!==null}>Request fresh match check</button>
-                          <small>If evidence does not arrive, verify match reporting is enabled on both devices.</small>
-                        {/if}
-                        {#if join.matchRecheck?.status==='pending'}<p role="status">Waiting for fresh signed evidence from both devices. Enabled device runtimes check after the next successful sync cycle.</p>
-                        {:else if join.matchRecheck?.status==='timeout'}<p role="status">Fresh proof did not arrive. Check device connectivity and retry.</p>
-                        {:else if matchNotice?.recipient===(join.role==='recipient'?node.id:join.peerId) && join.matchRecheck?.status!=='complete'}<p role="status">{matchNotice.text}</p>{/if}
-                      {:else}<p>Match recheck becomes available after the mapping is approved.</p>{/if}
-                    {/if}
-                    <details class="compact-details">
-                      <summary>Excluded &amp; local-only data</summary>
-                      <dl class="facts" aria-label="Join scope exclusions">
-                        <div><dt>OAuth connector accounts</dt><dd>Local only — sign in on this device</dd></div>
-                        <div><dt>Passkeys, tokens, device identity and master keys</dt><dd>Local only — not copied between devices</dd></div>
-                        <div><dt>Notes, workflows and data tables</dt><dd>Outside this Join's verified connector scope</dd></div>
-                      </dl>
-                      <small>Match covers only owner-approved portable connector records. Excluded data is not counted as matched.</small>
-                    </details>
-                    {#if join.role==='recipient' && join.state==='awaiting-artifact' && infrastructure?.r2JoinRestore}
-                      {#if action==='restore' && canWrite}
-                        {#if restoreReview===node.id}
-                          <div class="callout" role="group" aria-label="Authorize R2 restore">
-                            <strong>Restore from {nodes.find(n=>n.id===join.peerId)?.label??'source'}</strong>
-                            <p>Authorize this paired device to decrypt the selected verified full backup from private R2. Existing device identity stays local. Portable import and data match require their own verified results.</p>
-                            <button class="primary" type="button" onclick={()=>void continueR2Join(node,join)} disabled={resumePending!==null}>Approve with passkey</button>
-                            <button type="button" onclick={()=>restoreReview=null}>Cancel</button>
-                          </div>
-                        {:else}<button class="primary" type="button" onclick={()=>restoreReview=node.id} disabled={resumePending!==null}>{join.r2Restore==='resume-required'?'Resume R2 restore':'Continue Join from R2'}</button>{/if}
-                      {:else if action==='restore'}<p>R2 restore requires owner approval.</p>
-                      {:else if action==='workspace-deposit'}
-                        <p role="status">Waiting for the exact backup's verified workspace recovery deposit. R2 restore will become available automatically when the deposit is committed.</p>
-                        {#if canWrite && infrastructure?.workspaceRecoveryDeposit}
-                          <button type="button" onclick={()=>void openRecipient(join.peerId,'recovery:'+join.peerId)}>View source recovery: {peerLabel}</button>
-                        {/if}
-                      {:else if join.r2Restore==='restore-evidence-unavailable'}<p role="status">{#if !join.r2RestoreReason || deviceJoinEvidenceObservation(node)!==restoreEvidenceExplanation(join.r2RestoreReason,join.r2RestoreRowObservation)}{restoreEvidenceExplanation(join.r2RestoreReason,join.r2RestoreRowObservation)} {/if}Existing pairing is preserved; no pairing retry is needed. Use Refresh devices to recheck.</p>
-                      {:else if join.r2Restore==='awaiting-envelope'}<p role="status">Restore approved · preparing encrypted recovery envelope</p>
-                      {:else if join.r2Restore==='successor-approved'}<p role="status">Current backup restore approved · waiting for exact recipient recovery envelope. No additional approval required.</p>
-                      {:else if join.r2Restore==='envelope-ready'}<p role="status">Recovery envelope ready · waiting for R2 snapshot validation</p>
-                      {:else if join.r2Restore==='snapshot-validated' && join.r2Preview}<p role="status">R2 snapshot validation reported · {join.r2Preview.connectorCount} connectors · {join.r2Preview.customDefinitionCount} custom definitions. Live import and Data match are separate.</p>
-                      {:else if join.r2Restore==='expired-or-revoked'}<p>Restore authorization expired or revoked. Existing pairing is unchanged.</p>{/if}
-                    {/if}
-                    {#if action==='resume' && canWrite}
-                      <button type="button" class="primary" disabled={resumePending!==null||syncPending||revokePending} onclick={()=>void submitResume(node)}>{resumePending===node.id?'Waiting for passkey…':'Resume Join'}</button>
-                      <small>Keep the existing pairing and recovery keys.</small>
-                    {/if}
-                    {#if join.state==='awaiting-artifact' && join.mapping}
-                      {#if action==='mapping' && canWrite}
-                        <a class="primary gate-button" href="#devices/mapping">Review required mapping approvals</a>
-                      {:else if action==='wait-mapping'}
-                        <p role="status">Waiting for device catalogs. Status refreshes automatically.</p>
-                      {:else if action==='sync'}
-                        <p role="status">Scope approved. Data match verification is unavailable in this deployment.</p>
-                      {:else if action==='verify' || action==='request-match'}
-                        {#if join.match==='different'}<p role="status">Scope approved. Differences require review.</p>
-                        {:else if join.match==='match'}<p role="status">Scope approved. Current evidence matches.</p>
-                        {:else}<p role="status">Scope approved. Waiting for verified sync.</p>{/if}
-                      {/if}
-                    {/if}
-                  </div>
-                {/each}
-                {#if resumeNotice?.nodeId===node.id}<p role="status">{resumeNotice.text}</p>{/if}
-              {:else if canWrite && node.revokedAt === null && node.syncNow}
-                <p>{syncStatusText[node.syncNow.status]}</p>
-                {#if node.syncNow.status === 'unavailable'}
-                  <a class="gate-button" href="#storage" onclick={() => storageHelpOpen = true}>R2 setup guide</a>
-                {:else}
-                  <button type="button" class="gate-button"
-                    disabled={syncPending || revokePending || !syncRequestable.has(node.syncNow.status)}
-                    onclick={() => submitSync(node)}>Sync now <span class="sr-only">{node.label}</span></button>
-                {/if}
               {/if}
               {#if canWrite && node.revokedAt === null}
                 <button class="revoke-button" disabled={revokePending || syncPending || resumePending!==null} onclick={() => openRevoke(node)}>Revoke access <span class="sr-only">{node.label}</span></button>

@@ -14,20 +14,9 @@ import (
 // particular, no local error string, credential, identity, path or raw data is
 // returned to Gate. The owner still needs independent receipt/match evidence.
 func (c *pairingController) nativeRuntimeObservation() nodeclient.NativeRuntimeObservation {
-	physical, _ := c.physicalObservation()
-	physicalCode := physicalRuntimeCode(c.cfg(cfgPhysicalRuntime) == "true", physical)
-	if physicalCode == "off" && c.mirrorRuntimeEnabled() {
-		physicalCode = physicalRuntimeCode(true, c.mirrorStatus) // read-only mirror follower
-	}
-	restoreEnabled := c.joinR2RuntimeEnabled()
-	restoreCode := restoreRuntimeCode(restoreEnabled, c.joinR2Status)
-	legacy := "on"
-	if c.legacySyncOff() {
-		legacy = "off"
-	}
-	return nodeclient.NativeRuntimeObservation{PhysicalDelta: runtimeCode("physicalDelta", physicalCode, "starting"),
-		R2Restore: runtimeCode("r2Restore", restoreCode, "retry"), LogicalSync: "off", // continuous logical sync was removed
-		LegacySync: legacy}
+	// The old physical delta, mirror, R2 Join restore and logical loops were
+	// removed (backup v2 replaces them): their supervisors never start.
+	return nodeclient.NativeRuntimeObservation{PhysicalDelta: "off", R2Restore: "off", LogicalSync: "off"}
 }
 
 // runtime-status.json is the single list of advisory codes (and their owner
@@ -57,8 +46,6 @@ func physicalRuntimeCode(enabled bool, status string) string {
 		return "off"
 	}
 	switch status {
-	case "Off": // legacy_sync_loop is off (supervisePhysical)
-		return "off"
 	case "Waiting for owner", "Approval finalizing":
 		return "waiting-approval"
 	case "Setup required", "Setup unavailable", "Unavailable":
