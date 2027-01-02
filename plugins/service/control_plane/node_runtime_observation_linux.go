@@ -64,7 +64,9 @@ func physicalRuntimeCode(enabled bool, status string) string {
 		return "syncing"
 	case "Ready":
 		return "cycle-verified"
-	case "Sync paused":
+	case "Sync paused", physicalStatusActiveBehind:
+		// Activated baseline behind the live database: blocked, but not a
+		// layout review. "paused" is already known to every Gate version.
 		return "paused"
 	case "Review baseline layout":
 		return "layout-review"

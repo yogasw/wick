@@ -221,9 +221,23 @@ func (c *rebaselineCLI) status(args []string) error {
 		}
 	}
 
-	// Last physical-chain checkpoint: newest file write in the journal dir.
+	// Last physical-chain checkpoint: newest file write in the journal the
+	// sync supervisor actually uses. After activation that is the target's
+	// own <state>/rebaseline-<op>/physical-chain; the prior chain is retained
+	// unchanged and would otherwise look like a stale base.
+	chainDir, chainLabel := filepath.Join(c.state, "physical-chain"), "physical-chain"
+	if _, e := os.Lstat(filepath.Join(c.state, rebaselineActiveFile)); e == nil {
+		dir, op, e := activeRebaselineChainDir(c.state)
+		if e != nil {
+			fmt.Fprintf(w, "active physical-chain: %v\n", e)
+			blocking = append(blocking, reasonCode(e))
+		} else {
+			chainDir, chainLabel = dir, "physical-chain (active rebaseline "+short12(op)+")"
+			fmt.Fprintln(w, "prior physical-chain: retained, not used after activation")
+		}
+	}
 	var last time.Time
-	_ = filepath.WalkDir(filepath.Join(c.state, "physical-chain"), func(_ string, d os.DirEntry, e error) error {
+	_ = filepath.WalkDir(chainDir, func(_ string, d os.DirEntry, e error) error {
 		if e == nil && d.Type().IsRegular() {
 			if i, e := d.Info(); e == nil && i.ModTime().After(last) {
 				last = i.ModTime()
@@ -232,9 +246,9 @@ func (c *rebaselineCLI) status(args []string) error {
 		return nil
 	})
 	if last.IsZero() {
-		fmt.Fprintln(w, "physical-chain checkpoint: none")
+		fmt.Fprintf(w, "%s checkpoint: none\n", chainLabel)
 	} else {
-		fmt.Fprintf(w, "physical-chain checkpoint: %s (%s ago)\n", last.UTC().Format(time.RFC3339), time.Since(last).Round(time.Second))
+		fmt.Fprintf(w, "%s checkpoint: %s (%s ago)\n", chainLabel, last.UTC().Format(time.RFC3339), time.Since(last).Round(time.Second))
 	}
 	if len(blocking) == 0 {
 		fmt.Fprintln(w, "blocking: none (local view; Gate Devices page shows the live stage)")

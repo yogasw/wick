@@ -547,6 +547,11 @@ func runPhysicalNodeImpl(ctx context.Context, op string, o nodeOptions, dir *os.
 		_, scheduledErr := run(ctx)
 		heartbeatErr := session.SyncTick(ctx, o.version, syncJournal, func(c context.Context) bool { return scheduledErr == nil && ready(c) }, run)
 		if scheduledErr != nil {
+			if classified := classifyActivePhysicalError(cfg, o.state, scheduledErr); classified != scheduledErr {
+				// Activated target chain: a new managed rebaseline would only
+				// answer rebaseline_active_present. Name the real cause.
+				return classified
+			}
 			if errors.Is(scheduledErr, sqlitepages.ErrDeltaBudget) || errors.Is(scheduledErr, sqlitepages.ErrVerifiedSchemaDrift) {
 				if e := beginManagedRebaselineSource(ctx, o, dir, meta, nodeID, session, cfg, scheduledErr, out); e != nil {
 					observeRebaselineSupervisorDetached(ctx, o, dir, meta, nodeID, rebaselineAtStep("begin-checks", e), os.Stderr)

@@ -51,8 +51,13 @@ func TestRebaselineStatusReportsLocalState(t *testing.T) {
 
 	prep, _ = json.Marshal(rebaselinePreparation{Format: rebaselinePreparationFormat, OperationID: op, ExpiresAt: time.Now().Add(-time.Minute).Unix()})
 	os.WriteFile(filepath.Join(c.state, rebaselinePreparationFile), prep, 0o600)
+	os.WriteFile(filepath.Join(c.state, rebaselineActiveFile), testActiveSelection(t, op), 0o600)
+	// After activation the supervisor journal is the target's own chain; the
+	// prior chain (with its newer file) is retained but not reported as base.
+	check("active=true", "blocking: none", "prior physical-chain: retained, not used after activation",
+		"physical-chain (active rebaseline "+op[:12]+") checkpoint: none")
 	os.WriteFile(filepath.Join(c.state, rebaselineActiveFile), []byte("{}"), 0o600)
-	check("active=true", "blocking: none")
+	check("active=true", "blocking: rebaseline_active_unreadable")
 	os.Remove(filepath.Join(c.state, rebaselineActiveFile))
 	check("(expired)", "blocking: rebaseline_attempt_expired")
 

@@ -208,6 +208,12 @@ func (c *pairingController) physicalServiceTick(ctx context.Context) time.Durati
 			c.setPhysical("Review baseline layout", "Verified database schema changed. Signed baseline approval required; no upload.")
 			return idleControlPlaneDelay
 		}
+		if errors.Is(err, errActiveBaselineBehind) {
+			fmt.Fprintf(os.Stderr, "control_plane physical sync paused: %s\n", boundedReason(err.Error()))
+			recordPhysicalLoopCause(s.State, "active-baseline-behind", err)
+			c.setPhysical(physicalStatusActiveBehind, "Blocking: rebaseline_active_base_behind: live database moved past the activated baseline beyond the changed-page budget. No full upload; new signed physical baseline required.")
+			return idleControlPlaneDelay
+		}
 		if errors.Is(err, sqlitepages.ErrDeltaBudget) {
 			c.setPhysical("Review baseline layout", "Changed-page budget exceeded. No full snapshot was uploaded.")
 			return idleControlPlaneDelay
