@@ -5,6 +5,7 @@
   import type { OwnerNode, OwnerEvent, OwnerInfrastructure, RegistrationView, PairingSetup, StorageUsage, StorageResult } from './owner-client.ts';
   import BackupOwnerSetup from './BackupOwnerSetup.svelte';
   import BackupProgress from './BackupProgress.svelte';
+  import BackupV2Card from './BackupV2Card.svelte';
   import LogicalMappingSetup from './LogicalMappingSetup.svelte';
   import WorkspaceKMSSetup from './WorkspaceKMSSetup.svelte';
   import RebaselineStatus from './RebaselineStatus.svelte';
@@ -1025,6 +1026,7 @@
 
     {#if route === 'storage' && state === 'ready'}
       <BackupProgress {nodes}/>
+      <BackupV2Card/>
       <section class="card worker-overview" aria-labelledby="storage-live-status">
         <div><p class="eyebrow">Destination</p><h2 id="storage-live-status">{storageConnected ? storageUsage.bucketName : storageState === 'unavailable' ? 'R2 metadata unavailable' : 'No R2 destination connected'}</h2><p>{storageConnected ? 'Read-only bucket metadata is verified. This is not evidence that native sync or restore is enabled.' : 'Storage usage is unavailable until a private destination and its authorized metadata service are connected. Device pairing and R2 configuration are separate steps.'}</p></div>
         <span class="badge" class:positive={storageConnected} class:caution={!storageConnected}>{storageConnected ? 'Metadata only' : storageState === 'loading' ? 'Checking…' : 'Setup required'}</span>

@@ -1,3 +1,4 @@
+import {parseBackupV2Status} from './backup-v2-view.ts';
 import {JOIN_STEP_TTL_MS,isJoinAutoApproveWindow} from "../../sync/join-policy.ts";
 import { joinRestoreRowObservations } from '../../sync/join-restore-observation.ts';
 import {parseRebaselineStatus} from './rebaseline-status.ts';
@@ -489,6 +490,13 @@ export async function readOwnerStorageStatus({signal, request = fetch}:OwnerRequ
   const second = parseUsage(temporary);
   if (result.status === 'configured' && second.status === 'configured' && result.bucketName === second.bucketName) throw new OwnerReadError('invalid_response');
   return {...result, temporary:second};
+}
+
+export async function readOwnerBackupV2Status({signal,request=fetch}:OwnerRequestOptions={}){
+ const body=await withRequestTimeout(signal,active=>requestJSON('/v1/backup-v2/status',active,request));
+ const parsed=parseBackupV2Status(body);
+ if(!parsed)throw new OwnerReadError('invalid_response');
+ return parsed;
 }
 
 export async function readOwnerBackupProgress({signal,request=fetch}:OwnerRequestOptions={}){
