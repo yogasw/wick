@@ -232,7 +232,7 @@ echo 'PASS: verified install artifact cleanup, deferred/no-install/failure reten
   eval "$(sed -n '/^wait_for_build_memory() {/,/^}$/p' "$deploy")"
   eval "$(grep '^readonly BUILD_' "$deploy")"
   controller="$tmp/mock-controller"
-  swap_mib=640
+  swap_mib=0
   tick=0
   sleep() { test "$1" = 5; tick=$((tick + 1)); }
   samples=(1731 1872 1800 1850 1860)
@@ -252,10 +252,24 @@ echo 'PASS: verified install artifact cleanup, deferred/no-install/failure reten
   wait_for_build_memory >/dev/null 2>&1 || rc=$?
   test "$rc:$tick" = 75:24
   tick=0
+  swap_mib=640
   samples=(1900 1900)
   disk_mib() { echo "$((2176 - tick))"; }
   rc=0
   wait_for_build_memory >/dev/null 2>&1 || rc=$?
   test "$rc:$tick" = 75:1
+  # --swap-mib lowers the RAM need (1850 - 640 -> floor 1250), disk need rises.
+  swap_mib=640
+  tick=0
+  samples=(1731 1731)
+  disk_mib() { echo 2507; }
+  wait_for_build_memory
+  test "$tick:$available" = 1:1731
+  tick=0
+  available_mib() { echo 1200; }
+  rc=0
+  wait_for_build_memory >"$tmp/swap-low" 2>&1 || rc=$?
+  test "$rc:$tick" = 75:24
+  grep -q 'need stable 1250' "$tmp/swap-low"
 )
 echo 'PASS: stable RAM, transient dip, bounded timeout and disk recheck'
